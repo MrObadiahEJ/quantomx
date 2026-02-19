@@ -1,0 +1,42 @@
+[package]
+name = "quantomx"
+version = "0.1.0"
+edition = "2024"
+description = "Quantum Hydrogen Orbital Visualizer with GPU acceleration"
+author = "@mrobadiahej"
+
+[dependencies]
+# Core math (no-std compatible where possible)
+nalgebra = { version = "0.32", features = ["std"] }
+rand = { version = "0.8", features = ["small_rng"] }
+rand_distr = "0.4"
+
+# GPU compute & rendering (lightweight, pure Rust)
+wgpu = { version = "0.19", features = ["webgl"] }
+winit = "0.29"
+pollster = "0.3"
+bytemuck = { version = "1.14", features = ["derive"] }
+
+# Async runtime (minimal)
+tokio = { version = "1.35", features = ["rt-multi-thread", "sync"], default-features = false }
+
+# Logging (optional, compile-time disabled in release)
+log = "0.4"
+env_logger = "0.11"
+
+# CLI args
+clap = { version = "4.4", features = ["derive"], optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
