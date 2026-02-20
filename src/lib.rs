@@ -31,6 +31,7 @@ pub struct Config {
 impl Config {
     pub fn new(n: u32, l: u32, m: i32) -> Self {
         assert!(n > 0 && l < n && m.abs() as u32 <= l, "Invalid quantum numbers");
+        assert!(n <= 20, "n must be <= 20 to prevent numerical overflow");
         Self {
             n,
             l,

@@ -23,7 +23,8 @@ pub struct QuantumApp {
     camera: QuantumCamera,
     particles: ParticleSystem,
     render_pipeline: wgpu::RenderPipeline,
-
+    slice_y: f32,
+    slice_enabled: bool,
     frame_count: u64,
 }
 
@@ -161,10 +162,25 @@ impl QuantumApp {
         });
 
         // Render pipeline
+
+        let slice_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Slice Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
-                bind_group_layouts: &[&camera_bind_group_layout, &particle_bind_group_layout],
+                bind_group_layouts: &[&camera_bind_group_layout, &slice_bind_group_layout, &particle_bind_group_layout],
                 push_constant_ranges: &[],
             });
 
@@ -210,6 +226,8 @@ impl QuantumApp {
             particles,
             render_pipeline,
             frame_count: 0,
+            slice_y: 0.0,
+            slice_enabled: false,
         }
     }
 
@@ -237,6 +255,34 @@ impl QuantumApp {
                 self.camera.zoom(delta);
                 true
             }
+            // ADD SLICE CONTROLS:
+            WindowEvent::KeyboardInput { 
+                event: KeyEvent { 
+                    state: ElementState::Pressed, 
+                    physical_key, 
+                    .. 
+                }, 
+                .. 
+            } => {
+                match physical_key {
+                    PhysicalKey::Code(KeyCode::KeyS) => {
+                        self.slice_enabled = !self.slice_enabled;
+                        println!("Slice: {}", if self.slice_enabled { "ON" } else { "OFF" });
+                        true
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowUp) => {
+                        self.slice_y += 0.5;
+                        println!("Slice Y: {:.1}", self.slice_y);
+                        true
+                    }
+                    PhysicalKey::Code(KeyCode::ArrowDown) => {
+                        self.slice_y -= 0.5;
+                        println!("Slice Y: {:.1}", self.slice_y);
+                        true
+                    }
+                    _ => false,
+                }
+            }
             _ => false,
         }
     }
@@ -248,41 +294,59 @@ impl QuantumApp {
 
     pub fn render(&mut self) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         // Update camera buffer
         let vp = self.camera.view_proj();
         let camera_data: &[f32] = vp.as_slice();
 
-        // Create a staging buffer for camera data
         let camera_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Camera Buffer"),
-            size: 64, // 4x4 matrix of f32
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
-        self.queue
-            .write_buffer(&camera_buffer, 0, bytemuck::cast_slice(camera_data));
+        self.queue.write_buffer(&camera_buffer, 0, bytemuck::cast_slice(camera_data));
 
-        // Recreate bind group with updated buffer
-        let camera_bind_group_layout =
-            self.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Camera Bind Group Layout"),
-                    entries: &[wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    }],
-                });
+        // Create slice plane buffer
+        let slice_data = [self.slice_y, if self.slice_enabled { 1.0f32 } else { 0.0f32 }];
+        let slice_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Slice Buffer"),
+            size: 8, // 2 f32s
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&slice_buffer, 0, bytemuck::cast_slice(&slice_data));
+
+        // Create bind group layouts
+        let camera_bind_group_layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Camera Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let slice_bind_group_layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Slice Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
 
         let camera_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Camera Bind Group"),
@@ -293,11 +357,18 @@ impl QuantumApp {
             }],
         });
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
+        let slice_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Slice Bind Group"),
+            layout: &slice_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: slice_buffer.as_entire_binding(),
+            }],
+        });
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Render Encoder"),
+        });
 
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -321,11 +392,10 @@ impl QuantumApp {
             });
 
             render_pass.set_pipeline(&self.render_pipeline);
-
-            // IMPORTANT: Set BOTH bind groups
-            render_pass.set_bind_group(0, &camera_bind_group, &[]); // Camera at index 0
+            render_pass.set_bind_group(0, &camera_bind_group, &[]);
+            render_pass.set_bind_group(1, &slice_bind_group, &[]);
             if let Some(bind_group) = &self.particles.bind_group {
-                render_pass.set_bind_group(1, bind_group, &[]); // Particles at index 1
+                render_pass.set_bind_group(2, bind_group, &[]);
                 render_pass.draw(0..self.particles.particles.len() as u32, 0..1);
             }
         }
@@ -335,6 +405,7 @@ impl QuantumApp {
 
         Ok(())
     }
+
     pub fn window(&self) -> &Window {
         &self.window
     }
